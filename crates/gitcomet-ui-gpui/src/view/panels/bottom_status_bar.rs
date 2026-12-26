@@ -4,9 +4,6 @@ use crate::kit::interaction as controls;
 use crate::view::components::{ControlInteractionExt, InteractionState, InteractionStyle};
 use crate::view::gitcomet_view_requests::{RootRequest, RootRequests as _};
 use gitcomet_extension_api::{BarItemLocation, BuiltinBarItem};
-use gitcomet_ui_kit::tooltip::TooltipCard;
-
-mod pro;
 
 /// Slimmer than the tab-bar slot the bottom bar used to borrow; it hosts the
 /// pane collapse toggles, the window's zoom control and the branding strip on
@@ -72,75 +69,9 @@ fn status_bar_link(
         )
 }
 
-fn edition_link(
-    window: &Window,
-    ui_scale_percent: u32,
-    theme: AppTheme,
-) -> Option<gpui::Stateful<gpui::Div>> {
-    let url = crate::view::editions_url()?;
-    let name = crate::view::product_name();
-    let scaled_px = crate::ui_scale::scaler(ui_scale_percent);
-    // Each label fills the item's height and centres its own line, as the
-    // brand and version do; a line-tall box would snap a pixel off theirs.
-    let label = || {
-        div()
-            .h(status_bar_item_height(ui_scale_percent, theme))
-            .flex()
-            .items_center()
-    };
-    let link = status_bar_link("bottom_status_bar_pro_link", url, ui_scale_percent, theme)
-        .gap(scaled_px(6.0))
-        .flex_none()
-        .whitespace_nowrap()
-        .rounded(px(theme.radii.control))
-        .text_size(theme.ui_text(11.0))
-        .line_height(scaled_px(theme.metrics.ui_text(12.0)))
-        .text_color(theme.colors.accent.foreground)
-        .control_interaction(
-            InteractionStyle::link(theme)
-                .hover(StyleRefinement::default().bg(theme.colors.surface.raised)),
-            InteractionState::default(),
-        )
-        .aria_label(format!("{name} Free, Explore Pro"))
-        .child(
-            label()
-                .debug_selector(|| "bottom_status_bar_free_badge".into())
-                .text_color(theme.colors.foreground.secondary)
-                .child("Free"),
-        )
-        .child(
-            div()
-                .w(px(1.0))
-                .h(scaled_px(12.0))
-                .bg(theme.colors.stroke.default),
-        )
-        .child(
-            label()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child("Explore Pro"),
-        )
-        .child(svg_icon(
-            "icons/open_external.svg",
-            theme.colors.accent.foreground,
-            scaled_px(12.0),
-        ));
-    Some(
-        if pro::ProTooltip::describes(gitcomet_core::identity::current()) {
-            link.when(window.is_a11y_active(), |link| {
-                link.aria_description(pro::ProTooltip::current().plain_text())
-            })
-            .gitcomet_tooltip_card(theme, pro::ProTooltip::current)
-        } else {
-            link.gitcomet_tooltip(theme, format!("See {name} editions").into())
-        },
-    )
-}
-
-/// The row of branding chips after the edition link. In a crowded bar the
-/// chips give way, last first, so the link stays whole: a chip that no longer
-/// fits wraps out of the row's one visible line. The first item of a row never
-/// wraps, so an empty one of full height leads; its gap also spaces the chips
-/// from the link.
+/// The row of branding chips. In a crowded bar the chips give way, last first:
+/// a chip that no longer fits wraps out of the row's one visible line. The first
+/// item of a row never wraps, so an empty one of full height leads.
 fn branding_chips(ui_scale_percent: u32, theme: AppTheme) -> gpui::Div {
     let height = status_bar_item_height(ui_scale_percent, theme);
     div()
@@ -706,8 +637,7 @@ impl BarItemOwner for BottomStatusBarView {
                                 .flex()
                                 .items_center()
                                 .gap(scaled_px(6.0))
-                                .children(discord_badge)
-                                .children(edition_link(window, ui_scale_percent, theme)),
+                                .children(discord_badge),
                         )
                         .child(chips),
                 )

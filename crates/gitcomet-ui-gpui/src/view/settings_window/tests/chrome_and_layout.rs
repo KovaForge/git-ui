@@ -599,15 +599,11 @@ fn settings_window_professional_edition_upgrade_row_opens_editions_page(
         let _ = window.draw(app);
     });
 
-    let row_bounds = settings_cx
-        .debug_bounds("settings_window_professional_edition_upgrade")
-        .expect("expected professional edition upgrade row bounds");
-    settings_cx.simulate_click(row_bounds.center(), Modifiers::default());
-    settings_cx.run_until_parked();
-
-    assert_eq!(
-        cx.opened_url(),
-        Some(crate::view::editions_url().unwrap().to_string())
+    assert!(
+        settings_cx
+            .debug_bounds("settings_window_professional_edition_upgrade")
+            .is_none(),
+        "professional edition upgrade row must not render"
     );
 }
 

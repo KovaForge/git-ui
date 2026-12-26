@@ -6,7 +6,8 @@ authors.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
-default-run = "gitcomet"
+default-run = "git-ui"
+autobins = false
 
 [lints]
 workspace = true
@@ -50,6 +51,10 @@ uuid = { workspace = true }
 
 [target.'cfg(target_os = "windows")'.build-dependencies]
 embed-resource = { workspace = true }
+
+[[bin]]
+name = "git-ui"
+path = "src/main.rs"
 
 [[bin]]
 name = "perf-app-launch"

@@ -2573,30 +2573,6 @@ impl SettingsWindowView {
                     ),
                 )
             })
-            .when_some(crate::view::editions_url(), |card, url| {
-                let host = url_label(url);
-                let host: SharedString = host
-                    .split(['/', '#'])
-                    .next()
-                    .unwrap_or_default()
-                    .to_string()
-                    .into();
-                card.child(
-                    self.link_row(
-                        "settings_window_professional_edition_upgrade",
-                        "Upgrade to Professional edition",
-                        host,
-                        theme,
-                    )
-                    .on_activate(
-                        false,
-                        controls::ControlActivation::Action,
-                        move |_, _, cx| {
-                            crate::view::platform_open::open_url_later(url, cx);
-                        },
-                    ),
-                )
-            })
             .child(
                 self.link_row(
                     "settings_window_open_source_licenses",

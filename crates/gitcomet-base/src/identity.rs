@@ -146,26 +146,8 @@ impl HistoryRefPreset {
     }
 }
 
-/// GitComet's presets: the defaults, plus the refs the Pro edition writes into
-/// repositories both editions open.
-const GITCOMET_HISTORY_REF_PRESETS: &[HistoryRefPreset] = &[
-    HistoryRefPreset::T3_CODE,
-    HistoryRefPreset::CLAUDE_CODE,
-    HistoryRefPreset::hidden(
-        "gitcomet-pro",
-        "GitComet Pro review refs",
-        &["refs/gitcomet-pro"],
-        "Pull request and review refs the Pro edition fetches into repositories it opens.\n\
-         They serve Pro's review views and are not branches of yours.",
-    ),
-    HistoryRefPreset::JUJUTSU,
-    HistoryRefPreset::MAGIT_WIP,
-    HistoryRefPreset::PREFETCH,
-    HistoryRefPreset::FILTER_BRANCH,
-    HistoryRefPreset::NOTES,
-    HistoryRefPreset::GITHUB_PULL_REQUESTS,
-    HistoryRefPreset::GERRIT_CHANGES,
-];
+/// KovaForge fork keeps neutral presets only; no commercial edition refs.
+const GITCOMET_HISTORY_REF_PRESETS: &[HistoryRefPreset] = HistoryRefPreset::DEFAULTS;
 
 // Static overrides make const builders usable on both borrowed and runtime
 // identities without dropping owned strings during constant evaluation.
@@ -431,9 +413,54 @@ impl fmt::Display for IdentityError {
 impl std::error::Error for IdentityError {}
 
 const GITCOMET_REPOSITORY: &str = "https://github.com/Auto-Explore/GitComet";
+const GIT_UI_REPOSITORY: &str = "https://github.com/KovaForge/git-ui";
 
 impl ProductIdentity {
-    /// GitComet's own identity.
+    /// KovaForge Git UI's identity: no commercial banners, promos, or surveys.
+    pub const fn git_ui() -> Self {
+        Self {
+            display_name: Cow::Borrowed("Git UI"),
+            executable_name: Cow::Borrowed("git-ui"),
+            directory_name: Cow::Borrowed("git-ui"),
+            app_id: Cow::Borrowed("git-ui"),
+            macos_bundle_id: Cow::Borrowed("com.kovaforge.git-ui"),
+            version: Cow::Borrowed(env!("CARGO_PKG_VERSION")),
+            git_tool_name: Cow::Borrowed("git-ui"),
+            links: ProductLinks {
+                website: None,
+                editions: None,
+                community: None,
+                repository: Some(Cow::Borrowed(GIT_UI_REPOSITORY)),
+                license: Some(NamedLink {
+                    name: Cow::Borrowed("AGPL-3.0"),
+                    url: Cow::Borrowed(concat!(
+                        "https://github.com/KovaForge/git-ui",
+                        "/blob/main/LICENSE-AGPL-3.0"
+                    )),
+                }),
+                documentation: Some(Cow::Borrowed(concat!(
+                    "https://github.com/KovaForge/git-ui",
+                    "/blob/main/docs"
+                ))),
+                new_issue: Some(Cow::Borrowed(concat!(
+                    "https://github.com/KovaForge/git-ui",
+                    "/issues/new"
+                ))),
+                releases: Some(Cow::Borrowed(concat!(
+                    "https://github.com/KovaForge/git-ui",
+                    "/releases"
+                ))),
+                survey: None,
+            },
+            update_source: UpdateSource::Disabled,
+            branding: ProductBranding::new().with_tagline("Fast Git UI built with GPUI"),
+            hidden_ref_prefixes: &[],
+            history_ref_presets: HistoryRefPreset::DEFAULTS,
+            overrides: StaticOverrides::EMPTY,
+        }
+    }
+
+    /// GitComet's own identity (with commercial links, promos, and surveys stripped).
     pub const fn gitcomet() -> Self {
         Self {
             display_name: Cow::Borrowed("GitComet"),
@@ -444,11 +471,9 @@ impl ProductIdentity {
             version: Cow::Borrowed(env!("CARGO_PKG_VERSION")),
             git_tool_name: Cow::Borrowed("gitcomet"),
             links: ProductLinks {
-                website: Some(Cow::Borrowed("https://gitcomet.dev")),
-                editions: Some(Cow::Borrowed(
-                    "https://gitcomet.dev/pro/holidays?utm_source=gitcomet_desktop&utm_medium=app&utm_campaign=holidays_26",
-                )),
-                community: Some(Cow::Borrowed("https://discord.com/invite/2ufDGP8RnA")),
+                website: None,
+                editions: None,
+                community: None,
                 repository: Some(Cow::Borrowed(GITCOMET_REPOSITORY)),
                 license: Some(NamedLink {
                     name: Cow::Borrowed("AGPL-3.0"),
@@ -469,13 +494,7 @@ impl ProductIdentity {
                     "https://github.com/Auto-Explore/GitComet",
                     "/releases"
                 ))),
-                survey: Some(SurveyLink {
-                    id: Cow::Borrowed("gitcomet_user_survey_2026_04"),
-                    message: Cow::Borrowed("Help shape GitComet by taking a short user survey."),
-                    url: Cow::Borrowed(
-                        "https://docs.google.com/forms/d/e/1FAIpQLSd8DKIl222UomSXrpv1q9rWodRlBSQo9pJDD62GbZEANTgD1A/viewform",
-                    ),
-                }),
+                survey: None,
             },
             update_source: UpdateSource::GitHubReleases {
                 owner: Cow::Borrowed("Auto-Explore"),
@@ -906,6 +925,47 @@ mod tests {
     }
 
     #[test]
+    fn git_ui_identity_has_no_commercial_links_and_uses_kovaforge_urls() {
+        let identity = ProductIdentity::git_ui();
+        assert_eq!(identity.display_name(), "Git UI");
+        assert_eq!(identity.executable_name(), "git-ui");
+        assert_eq!(identity.directory_name(), "git-ui");
+        assert_eq!(identity.app_id(), "git-ui");
+        assert_eq!(identity.window_app_id(WindowKind::Main), "git-ui");
+        assert_eq!(identity.desktop_file_name(), "git-ui.desktop");
+        assert_eq!(identity.git_tool_name(), "git-ui");
+        assert_eq!(identity.macos_bundle_id(), "com.kovaforge.git-ui");
+        assert_eq!(identity.update_source(), &UpdateSource::Disabled);
+        let links = identity.links();
+        assert_eq!(links.editions, None);
+        assert_eq!(links.survey, None);
+        assert_eq!(links.website, None);
+        assert_eq!(links.community, None);
+        assert_eq!(
+            links.repository.as_deref(),
+            Some("https://github.com/KovaForge/git-ui")
+        );
+        assert_eq!(
+            links.releases.as_deref(),
+            Some("https://github.com/KovaForge/git-ui/releases")
+        );
+        assert_eq!(
+            links.new_issue.as_deref(),
+            Some("https://github.com/KovaForge/git-ui/issues/new")
+        );
+        assert_eq!(
+            links.license.as_ref().map(|l| l.url.as_ref()),
+            Some("https://github.com/KovaForge/git-ui/blob/main/LICENSE-AGPL-3.0")
+        );
+        assert!(
+            identity
+                .history_ref_presets()
+                .iter()
+                .all(|preset| preset.id != "gitcomet-pro")
+        );
+    }
+
+    #[test]
     fn builder_derives_names_from_the_executable_and_disables_links() {
         let identity = ProductIdentity::builder("Comet Pro", "comet-pro")
             .version("1.2.3")
@@ -992,7 +1052,11 @@ mod tests {
             .iter()
             .map(|p| p.id)
             .collect();
-        assert!(ids.contains(&"gitcomet-pro"), "{ids:?}");
+        assert!(!ids.contains(&"gitcomet-pro"), "{ids:?}");
+        assert_eq!(gitcomet.links().editions, None);
+        assert_eq!(gitcomet.links().survey, None);
+        assert_eq!(gitcomet.links().website, None);
+        assert_eq!(gitcomet.links().community, None);
         for preset in HistoryRefPreset::DEFAULTS {
             assert!(ids.contains(&preset.id), "{} missing", preset.id);
         }
