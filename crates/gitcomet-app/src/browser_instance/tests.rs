@@ -573,9 +573,10 @@ fn a_descriptor_of_another_product_is_never_forwarded_to() {
         pid: std::process::id(),
         product: "comet-pro".to_string(),
     };
+    let (controls_tx, _controls_rx) = browser_control_channel();
     let server = thread::spawn(move || {
         let (stream, _) = listener.accept().expect("accept");
-        handle_connection(stream, &foreign, &requests)
+        handle_connection(stream, &foreign, &requests, &controls_tx)
     });
     let ours = InstanceDescriptor {
         version: PROTOCOL_VERSION,
@@ -819,6 +820,7 @@ fn connection_handler_waits_for_a_request_split_across_writes() {
         product: descriptor.product.clone(),
         path: None,
         target: WireTarget::NewWindow,
+        command: None,
     })
     .expect("serialize request");
     wire.push(b'\n');
@@ -839,7 +841,9 @@ fn connection_handler_waits_for_a_request_split_across_writes() {
     // Read timeouts must also work if a caller supplies a non-blocking socket.
     stream.set_nonblocking(true).expect("non-blocking stream");
     let (requests_tx, requests_rx) = browser_request_channel();
-    handle_connection(stream, &descriptor, &requests_tx).expect("serve split request");
+    let (controls_tx, _controls_rx) = browser_control_channel();
+    handle_connection(stream, &descriptor, &requests_tx, &controls_tx)
+        .expect("serve split request");
 
     assert_eq!(client.join().expect("join client"), "ok\n");
     let received = requests_rx.try_recv().expect("forwarded request");
@@ -877,5 +881,99 @@ fn occupied_candidate_ports_are_skipped_without_waiting() {
         "skipping {} occupied ports took {elapsed:?}",
         occupied.len()
     );
+    drop(primary);
+}
+
+#[test]
+fn ax_control_commands_round_trip_through_broker() {
+    use gitcomet_ui_gpui::{InstanceStatus, RepoTabStatus};
+
+    let directory = tempfile::tempdir().unwrap();
+    let (descriptor_path, listeners) = reserve_candidate_ports(directory.path());
+    drop(listeners);
+
+    let mut primary = match start_after_reservation(
+        &descriptor_path,
+        BrowserOpenRequest {
+            path: None,
+            target: BrowserOpenTarget::ExistingWindow,
+        },
+    )
+    .expect("start primary")
+    {
+        StartResult::Primary(primary) => primary,
+        StartResult::Forwarded => panic!("no primary exists"),
+    };
+    let control_rx = primary.take_control_requests().expect("control receiver");
+
+    let handler = thread::spawn(move || {
+        let req = smol::block_on(control_rx.recv()).expect("receive status");
+        assert!(matches!(req.command, BrowserCommand::Status));
+        let status = InstanceStatus {
+            pid: 42,
+            active_repo: Some("/tmp/repo".into()),
+            active_branch: Some("main".into()),
+            selected_commit: Some("deadbeef".into()),
+            selected_file: Some("src/lib.rs".into()),
+            diff_mode: Some("staged".into()),
+            tabs: vec![RepoTabStatus {
+                path: "/tmp/repo".into(),
+                window_id: 1,
+                active: true,
+                branch: Some("main".into()),
+                selected_commit: Some("deadbeef".into()),
+                selected_file: Some("src/lib.rs".into()),
+                diff_mode: Some("staged".into()),
+            }],
+        };
+        req.reply
+            .unwrap()
+            .send(CommandResponse::ok_status(status))
+            .unwrap();
+
+        let req = smol::block_on(control_rx.recv()).expect("receive select");
+        match req.command {
+            BrowserCommand::Select { repo, selection } => {
+                assert_eq!(repo, Some(PathBuf::from("/tmp/repo")));
+                assert_eq!(selection.commit.as_deref(), Some("abc123"));
+                assert_eq!(selection.file, Some(PathBuf::from("README.md")));
+                assert!(selection.staged);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+        req.reply
+            .unwrap()
+            .send(CommandResponse::ok("selected"))
+            .unwrap();
+    });
+
+    let status_resp = send_control_command_at(&descriptor_path, BrowserCommand::Status)
+        .expect("send status")
+        .expect("response");
+    assert!(status_resp.ok);
+    let status = status_resp.status.expect("status payload");
+    assert_eq!(status.pid, 42);
+    assert_eq!(status.active_repo.as_deref(), Some("/tmp/repo"));
+    assert_eq!(status.tabs.len(), 1);
+
+    let select_resp = send_control_command_at(
+        &descriptor_path,
+        BrowserCommand::Select {
+            repo: Some(PathBuf::from("/tmp/repo")),
+            selection: SelectionTarget {
+                commit: Some("abc123".into()),
+                file: Some(PathBuf::from("README.md")),
+                branch: None,
+                staged: true,
+                unstaged: false,
+            },
+        },
+    )
+    .expect("send select")
+    .expect("response");
+    assert!(select_resp.ok);
+    assert_eq!(select_resp.message.as_deref(), Some("selected"));
+
+    handler.join().unwrap();
     drop(primary);
 }

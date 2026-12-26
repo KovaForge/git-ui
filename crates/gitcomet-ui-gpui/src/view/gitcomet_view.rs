@@ -2013,7 +2013,7 @@ impl GitCometView {
         cx.notify();
     }
 
-    pub(super) fn active_repo_id(&self) -> Option<RepoId> {
+    pub(crate) fn active_repo_id(&self) -> Option<RepoId> {
         self.state.active_repo
     }
 

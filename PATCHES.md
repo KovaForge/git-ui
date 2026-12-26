@@ -1,0 +1,9 @@
+# PATCHES.md
+
+Fork patches carried on `KovaForge/git-ui` branch `kovaforge` on top of `upstream/dev` (`af8dcda4`).
+Keep `LICENSE-AGPL-3.0` and `NOTICE` intact.
+
+| # | Area | Summary | Files |
+|---|------|---------|-------|
+| 1 | Branding & commercial strip | Add `ProductIdentity::git_ui()` for Git UI (`git-ui`, `com.kovaforge.git-ui`, KovaForge GitHub links, `UpdateSource::Disabled`). Remove `Explore Pro` / `HOLIDAYS_26` bottom status bar banner and tooltip, Settings upgrade row, startup user survey prompt, `gitcomet-pro` history ref preset, and commercial links (`website`, `editions`, `community`, `survey`). Produce `git-ui` binary as default target. | `crates/gitcomet-base/src/identity.rs`, `crates/gitcomet-ui-gpui/src/view/panels/bottom_status_bar.rs`, `crates/gitcomet-ui-gpui/src/view/panels/bottom_status_bar/pro.rs` (deleted), `crates/gitcomet-ui-gpui/src/view/settings_window/cards.rs`, `crates/gitcomet-ui-gpui/src/view/user_survey.rs`, `crates/gitcomet-ui-gpui/src/view/mod.rs`, `crates/gitcomet-app/src/lib.rs`, `crates/gitcomet/Cargo.toml`, `crates/gitcomet/src/main.rs`, `crates/gitcomet/tests/support/gitcomet_bin.rs` |
+| 2 | Agent Experience (AX) IPC & CLI | Extend the HMAC-authenticated localhost single-instance broker with synchronous request/response control commands and add CLI subcommands `open`, `status` (alias `state`), `select`, `focus`, `refresh`, and `close` with `--json` output and deterministic exit codes. | `crates/gitcomet-ui-gpui/src/browser_requests.rs`, `crates/gitcomet-ui-gpui/src/lib.rs`, `crates/gitcomet-ui-gpui/src/app/launch.rs`, `crates/gitcomet-ui-gpui/src/app/routing.rs`, `crates/gitcomet-ui-gpui/src/view/ax.rs`, `crates/gitcomet-ui-gpui/src/view/mod.rs`, `crates/gitcomet-app/src/browser_instance.rs`, `crates/gitcomet-app/src/cli.rs`, `crates/gitcomet-app/src/ax.rs`, `crates/gitcomet-app/src/launch.rs`, `crates/gitcomet-app/src/lib.rs` |

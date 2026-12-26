@@ -3024,3 +3024,140 @@ fn difftool_args() -> DifftoolArgs {
         gui: false,
     }
 }
+
+#[test]
+fn ax_subcommands_parse_cleanly() {
+    let env = TestEnv::new();
+
+    match parse_mode_for_test(
+        [
+            "git-ui",
+            "open",
+            "/tmp/repo",
+            "--commit",
+            "HEAD",
+            "--file",
+            "src/main.rs",
+            "--branch",
+            "main",
+            "--new-window",
+            "--json",
+        ]
+        .into_iter()
+        .map(OsString::from)
+        .collect(),
+        &env,
+    )
+    .unwrap()
+    {
+        AppMode::Open(cfg) => {
+            assert_eq!(cfg.path, PathBuf::from("/tmp/repo"));
+            assert_eq!(cfg.commit.as_deref(), Some("HEAD"));
+            assert_eq!(cfg.file, Some(PathBuf::from("src/main.rs")));
+            assert_eq!(cfg.branch.as_deref(), Some("main"));
+            assert!(cfg.new_window);
+            assert!(cfg.json);
+        }
+        other => panic!("expected Open, got {other:?}"),
+    }
+
+    for alias in ["status", "state"] {
+        match parse_mode_for_test(
+            ["git-ui", alias, "--json"]
+                .into_iter()
+                .map(OsString::from)
+                .collect(),
+            &env,
+        )
+        .unwrap()
+        {
+            AppMode::Status { json } => assert!(json),
+            other => panic!("expected Status for {alias}, got {other:?}"),
+        }
+    }
+
+    match parse_mode_for_test(
+        [
+            "git-ui",
+            "select",
+            "--repo",
+            "/tmp/repo",
+            "--file",
+            "a.rs",
+            "--staged",
+            "--json",
+        ]
+        .into_iter()
+        .map(OsString::from)
+        .collect(),
+        &env,
+    )
+    .unwrap()
+    {
+        AppMode::Select(cfg) => {
+            assert_eq!(cfg.repo, Some(PathBuf::from("/tmp/repo")));
+            assert_eq!(cfg.file, Some(PathBuf::from("a.rs")));
+            assert!(cfg.staged);
+            assert!(!cfg.unstaged);
+            assert!(cfg.json);
+        }
+        other => panic!("expected Select, got {other:?}"),
+    }
+
+    assert!(
+        parse_mode_for_test(
+            ["git-ui", "select"].into_iter().map(OsString::from).collect(),
+            &env,
+        )
+        .is_err(),
+        "select without commit/branch/file must fail"
+    );
+
+    match parse_mode_for_test(
+        ["git-ui", "focus", "--repo", "/tmp/repo", "--json"]
+            .into_iter()
+            .map(OsString::from)
+            .collect(),
+        &env,
+    )
+    .unwrap()
+    {
+        AppMode::Focus { repo, json } => {
+            assert_eq!(repo, Some(PathBuf::from("/tmp/repo")));
+            assert!(json);
+        }
+        other => panic!("expected Focus, got {other:?}"),
+    }
+
+    match parse_mode_for_test(
+        ["git-ui", "refresh", "--repo", "/tmp/repo", "--json"]
+            .into_iter()
+            .map(OsString::from)
+            .collect(),
+        &env,
+    )
+    .unwrap()
+    {
+        AppMode::Refresh { repo, json } => {
+            assert_eq!(repo, Some(PathBuf::from("/tmp/repo")));
+            assert!(json);
+        }
+        other => panic!("expected Refresh, got {other:?}"),
+    }
+
+    match parse_mode_for_test(
+        ["git-ui", "close", "/tmp/repo", "--json"]
+            .into_iter()
+            .map(OsString::from)
+            .collect(),
+        &env,
+    )
+    .unwrap()
+    {
+        AppMode::Close { path, json } => {
+            assert_eq!(path, PathBuf::from("/tmp/repo"));
+            assert!(json);
+        }
+        other => panic!("expected Close, got {other:?}"),
+    }
+}

@@ -193,6 +193,7 @@ pub struct UiLaunch {
     pub(super) startup_crash_report: Option<StartupCrashReport>,
     pub(super) on_shutdown: Option<ShutdownCallback>,
     pub(super) browser_requests: Option<crate::BrowserRequestReceiver>,
+    pub(super) browser_control_requests: Option<crate::BrowserControlReceiver>,
     on_ready: Option<ReadyCallback>,
     on_fatal_panic: Option<FatalPanicObserver>,
 }
@@ -210,6 +211,7 @@ impl UiLaunch {
             startup_exit: None,
             on_shutdown: None,
             browser_requests: None,
+            browser_control_requests: None,
             on_ready: None,
             on_fatal_panic: None,
         }
@@ -261,6 +263,15 @@ impl UiLaunch {
         self
     }
 
+    /// AX control commands forwarded by another process over the single-instance broker.
+    pub fn browser_control_requests(
+        mut self,
+        requests: Option<crate::BrowserControlReceiver>,
+    ) -> Self {
+        self.browser_control_requests = requests;
+        self
+    }
+
     /// Runs once when the first window exists. An `Err` is the callback's to
     /// report; the UI keeps running.
     pub fn on_ready(mut self, callback: impl FnOnce() -> Result<(), String> + 'static) -> Self {
@@ -281,6 +292,7 @@ impl UiLaunch {
             startup_exit,
             on_shutdown,
             browser_requests,
+            browser_control_requests,
             on_ready,
             on_fatal_panic,
         } = self;
@@ -301,6 +313,7 @@ impl UiLaunch {
                 CleanShutdownTracker::default(),
                 on_shutdown,
                 browser_requests,
+                browser_control_requests,
                 window_readiness,
             )
         })?;
@@ -354,6 +367,7 @@ impl UiLaunch {
                 launch,
                 CleanShutdownTracker::default(),
                 self.on_shutdown,
+                None,
                 None,
                 StartupReadiness::new(None),
             )
@@ -435,6 +449,7 @@ fn run_mergetool_with_extensions(
                 launch,
                 CleanShutdownTracker::default(),
                 on_shutdown,
+                None,
                 None,
                 StartupReadiness::new(None),
             )
@@ -566,6 +581,7 @@ pub(super) fn run_windowed_app(
     clean_shutdown_tracker: CleanShutdownTracker,
     on_shutdown: Option<ShutdownCallback>,
     browser_requests: Option<crate::BrowserRequestReceiver>,
+    browser_control_requests: Option<crate::BrowserControlReceiver>,
     readiness: StartupReadiness,
 ) -> Result<(), UiLaunchError> {
     let quit_when_all_windows_closed = should_quit_when_all_windows_closed(&launch);
@@ -666,6 +682,13 @@ pub(super) fn run_windowed_app(
             install_app_actions(cx, Arc::clone(&backend));
             if let Some(browser_requests) = browser_requests {
                 register_browser_open_request_handler(cx, Arc::clone(&backend), browser_requests.0);
+            }
+            if let Some(browser_control_requests) = browser_control_requests {
+                register_browser_control_request_handler(
+                    cx,
+                    Arc::clone(&backend),
+                    browser_control_requests.0,
+                );
             }
 
             #[cfg(target_os = "macos")]

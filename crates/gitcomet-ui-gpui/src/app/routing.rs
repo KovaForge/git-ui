@@ -86,6 +86,240 @@ pub(super) fn register_browser_open_request_handler(
     .detach();
 }
 
+pub(super) fn register_browser_control_request_handler(
+    cx: &mut App,
+    backend: Arc<dyn GitBackend>,
+    requests: smol::channel::Receiver<crate::BrowserControlRequest>,
+) {
+    let requests_on_quit = requests.downgrade();
+    cx.on_app_quit(move |_| {
+        if let Some(requests) = requests_on_quit.upgrade() {
+            requests.close();
+        }
+        async {}
+    })
+    .detach();
+    cx.spawn(async move |cx: &mut gpui::AsyncApp| {
+        while let Ok(request) = requests.recv().await {
+            let backend = Arc::clone(&backend);
+            cx.update(move |cx| handle_browser_control_request(cx, backend, request));
+        }
+    })
+    .detach();
+}
+
+fn find_repo_window(
+    cx: &mut App,
+    path: &Path,
+) -> Option<(GitCometWindowEntry, gitcomet_state::model::RepoId)> {
+    let canonical = normalize_repository_open_path(path.to_path_buf());
+    for entry in gitcomet_window_entries(cx) {
+        if entry.view_mode != GitCometViewMode::Normal {
+            continue;
+        }
+        if let Ok(Some(repo_id)) = entry.view.read_with(cx, |view, _| {
+            view.ax_repo_id_for_path(&canonical)
+                .or_else(|| view.ax_repo_id_for_path(path))
+        }) {
+            return Some((entry, repo_id));
+        }
+    }
+    None
+}
+
+fn active_repo_window(
+    cx: &mut App,
+) -> Option<(GitCometWindowEntry, gitcomet_state::model::RepoId)> {
+    let preferred = active_gitcomet_window_entry(cx).or_else(|| find_normal_gitcomet_window(cx));
+    if let Some(entry) = preferred
+        && entry.view_mode == GitCometViewMode::Normal
+        && let Ok(Some(repo_id)) = entry.view.read_with(cx, |view, _| view.active_repo_id())
+    {
+        return Some((entry, repo_id));
+    }
+    for entry in gitcomet_window_entries(cx) {
+        if entry.view_mode != GitCometViewMode::Normal {
+            continue;
+        }
+        if let Ok(Some(repo_id)) = entry.view.read_with(cx, |view, _| view.active_repo_id()) {
+            return Some((entry, repo_id));
+        }
+    }
+    None
+}
+
+pub(super) fn handle_browser_control_request(
+    cx: &mut App,
+    backend: Arc<dyn GitBackend>,
+    request: crate::BrowserControlRequest,
+) {
+    let response = execute_browser_command(cx, backend, request.command);
+    if let Some(reply) = request.reply {
+        let _ = reply.send(response);
+    }
+}
+
+fn execute_browser_command(
+    cx: &mut App,
+    backend: Arc<dyn GitBackend>,
+    command: crate::BrowserCommand,
+) -> crate::CommandResponse {
+    use crate::{BrowserCommand, CommandResponse, InstanceStatus};
+    match command {
+        BrowserCommand::Status => {
+            let active_window_id = cx.active_window().map(|w| w.window_id().as_u64());
+            let mut tabs = Vec::new();
+            for entry in gitcomet_window_entries(cx) {
+                if entry.view_mode != GitCometViewMode::Normal {
+                    continue;
+                }
+                let win_id = entry.handle.window_id().as_u64();
+                let mut win_tabs = entry
+                    .view
+                    .read_with(cx, |view, _| view.ax_tab_statuses(win_id))
+                    .unwrap_or_default();
+                // Mark active only inside the active window when multiple windows exist.
+                if let Some(active_win) = active_window_id
+                    && win_id != active_win
+                {
+                    for tab in &mut win_tabs {
+                        tab.active = false;
+                    }
+                }
+                tabs.extend(win_tabs);
+            }
+            let active_tab = tabs
+                .iter()
+                .find(|tab| tab.active)
+                .or_else(|| tabs.first());
+            let status = InstanceStatus {
+                pid: std::process::id(),
+                active_repo: active_tab.map(|tab| tab.path.clone()),
+                active_branch: active_tab.and_then(|tab| tab.branch.clone()),
+                selected_commit: active_tab.and_then(|tab| tab.selected_commit.clone()),
+                selected_file: active_tab.and_then(|tab| tab.selected_file.clone()),
+                diff_mode: active_tab.and_then(|tab| tab.diff_mode.clone()),
+                tabs,
+            };
+            CommandResponse::ok_status(status)
+        }
+        BrowserCommand::Open {
+            path,
+            target,
+            selection,
+        } => {
+            let normalized = path.map(normalize_repository_open_path);
+            handle_browser_open_request(
+                cx,
+                backend,
+                BrowserOpenRequest {
+                    path: normalized.clone(),
+                    target,
+                },
+            );
+            if let Some(selection) = selection
+                && !selection.is_empty()
+                && let Some(repo_path) = normalized.as_deref()
+                && let Some((entry, repo_id)) = find_repo_window(cx, repo_path)
+            {
+                let result = entry
+                    .view
+                    .update(cx, |view, cx| view.ax_select(repo_id, &selection, cx));
+                match result {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(err)) => return CommandResponse::err(err),
+                    Err(err) => return CommandResponse::err(err.to_string()),
+                }
+            }
+            let msg = match normalized {
+                Some(path) => format!("opened {}", path.display()),
+                None => "focused window".to_string(),
+            };
+            CommandResponse::ok(msg)
+        }
+        BrowserCommand::Select { repo, selection } => {
+            let target = match repo.as_deref() {
+                Some(path) => find_repo_window(cx, path),
+                None => active_repo_window(cx),
+            };
+            let Some((entry, repo_id)) = target else {
+                return match repo {
+                    Some(path) => {
+                        CommandResponse::err(format!("repository is not open: {}", path.display()))
+                    }
+                    None => CommandResponse::err("no active repository is open"),
+                };
+            };
+            let outcome = entry
+                .view
+                .update(cx, |view, cx| view.ax_select(repo_id, &selection, cx));
+            activate_gitcomet_window(cx, entry.handle);
+            cx.activate(true);
+            match outcome {
+                Ok(Ok(msg)) => CommandResponse::ok(msg),
+                Ok(Err(err)) => CommandResponse::err(err),
+                Err(err) => CommandResponse::err(err.to_string()),
+            }
+        }
+        BrowserCommand::Focus { repo } => {
+            if let Some(path) = repo {
+                let normalized = normalize_repository_open_path(path);
+                let Some((entry, _repo_id)) = find_repo_window(cx, &normalized) else {
+                    return CommandResponse::err(format!(
+                        "repository is not open: {}",
+                        normalized.display()
+                    ));
+                };
+                open_repository_in_window(cx, &entry, normalized.clone());
+                cx.activate(true);
+                CommandResponse::ok(format!("focused {}", normalized.display()))
+            } else if let Some(entry) =
+                active_gitcomet_window_entry(cx).or_else(|| find_normal_gitcomet_window(cx))
+            {
+                activate_gitcomet_window(cx, entry.handle);
+                cx.activate(true);
+                CommandResponse::ok("focused window")
+            } else {
+                CommandResponse::err("no open Git UI window")
+            }
+        }
+        BrowserCommand::Refresh { repo } => {
+            let target = match repo.as_deref() {
+                Some(path) => find_repo_window(cx, path),
+                None => active_repo_window(cx),
+            };
+            let Some((entry, repo_id)) = target else {
+                return match repo {
+                    Some(path) => {
+                        CommandResponse::err(format!("repository is not open: {}", path.display()))
+                    }
+                    None => CommandResponse::err("no active repository is open"),
+                };
+            };
+            if let Err(err) = entry
+                .view
+                .update(cx, |view, cx| view.ax_refresh(repo_id, cx))
+            {
+                return CommandResponse::err(err.to_string());
+            }
+            CommandResponse::ok("refreshed repository")
+        }
+        BrowserCommand::Close { path } => {
+            let normalized = normalize_repository_open_path(path);
+            let Some((entry, repo_id)) = find_repo_window(cx, &normalized) else {
+                return CommandResponse::err(format!(
+                    "repository is not open: {}",
+                    normalized.display()
+                ));
+            };
+            if let Err(err) = entry.view.update(cx, |view, cx| view.ax_close(repo_id, cx)) {
+                return CommandResponse::err(err.to_string());
+            }
+            CommandResponse::ok(format!("closed {}", normalized.display()))
+        }
+    }
+}
+
 /// Open a workspace from a window: an empty window adopts it in place (no
 /// second window); otherwise focus its owner or open a new window.
 pub(crate) fn open_workspace_in_window(

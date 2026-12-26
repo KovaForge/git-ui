@@ -514,7 +514,7 @@ impl GitCometView {
         self.activate_repo_tab_in_direction(RepoTabDirection::Next, cx)
     }
 
-    fn repo_id_for_path(&self, path: &std::path::Path) -> Option<RepoId> {
+    pub(crate) fn repo_id_for_path(&self, path: &std::path::Path) -> Option<RepoId> {
         self.state
             .repos
             .iter()

@@ -245,6 +245,12 @@ pub(crate) fn run_mode(
                 exit_code::ERROR
             }
         }
+        AppMode::Open(config) => crate::ax::run_open(config),
+        AppMode::Status { json } => crate::ax::run_status(json),
+        AppMode::Select(config) => crate::ax::run_select(config),
+        AppMode::Focus { repo, json } => crate::ax::run_focus(repo, json),
+        AppMode::Refresh { repo, json } => crate::ax::run_refresh(repo, json),
+        AppMode::Close { path, json } => crate::ax::run_close(path, json),
         AppMode::Mergetool(config) => {
             #[cfg(not(feature = "ui-gpui-runtime"))]
             if config.gui {
@@ -346,6 +352,9 @@ fn run_browser(
     let browser_requests = browser_instance
         .as_mut()
         .and_then(browser_instance::PrimaryBrowserInstance::take_requests);
+    let browser_control_requests = browser_instance
+        .as_mut()
+        .and_then(browser_instance::PrimaryBrowserInstance::take_control_requests);
 
     // Windows open repositories only once `git --version` has answered. Ask
     // now, while GPUI and the first window start, rather than after that
@@ -386,7 +395,8 @@ fn run_browser(
         .initial_request(initial_browser_request)
         .startup_exit(startup_exit)
         .startup_crash_report(startup_report)
-        .browser_requests(browser_requests);
+        .browser_requests(browser_requests)
+        .browser_control_requests(browser_control_requests);
     if let Some(on_ready) = on_ready {
         ui_launch = ui_launch.on_ready(on_ready);
     }

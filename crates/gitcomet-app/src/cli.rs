@@ -42,6 +42,19 @@ pub struct Cli {
 
 #[derive(Subcommand, Debug)]
 pub enum Command {
+    /// Open or focus a repository in Git UI (auto-launching if not running).
+    Open(OpenArgs),
+    /// Show running Git UI state: open tabs, active repo, branch, and selection.
+    #[command(alias = "state")]
+    Status(JsonArgs),
+    /// Select a commit, branch, or file diff in the live Git UI window.
+    Select(SelectArgs),
+    /// Focus the Git UI window (and switch to a repository tab if given).
+    Focus(OptionalRepoJsonArgs),
+    /// Force an immediate Git state reload in the live Git UI window.
+    Refresh(OptionalRepoJsonArgs),
+    /// Close an open repository tab.
+    Close(CloseArgs),
     /// Open a focused diff view (for use as git difftool).
     Difftool(DifftoolArgs),
     /// Open a focused merge view (for use as git mergetool).
@@ -52,6 +65,99 @@ pub enum Command {
     Uninstall(UninstallArgs),
     /// Extract non-trivial merge cases from git history as fixture files.
     ExtractMergeFixtures(ExtractMergeFixturesArgs),
+}
+
+#[derive(clap::Args, Debug)]
+pub struct JsonArgs {
+    /// Emit machine-readable JSON output.
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(clap::Args, Debug)]
+pub struct OptionalRepoJsonArgs {
+    /// Repository path to target (defaults to the active repository).
+    #[arg(long)]
+    pub repo: Option<PathBuf>,
+    /// Emit machine-readable JSON output.
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(clap::Args, Debug)]
+pub struct OpenArgs {
+    /// Path to a git repository to open or focus.
+    pub path: PathBuf,
+    /// Commit revision (SHA, tag, HEAD~N) to select after opening.
+    #[arg(long)]
+    pub commit: Option<String>,
+    /// File path (relative to repo root) to display in the diff pane.
+    #[arg(long)]
+    pub file: Option<PathBuf>,
+    /// Branch name to select after opening.
+    #[arg(long)]
+    pub branch: Option<String>,
+    /// Open in a new window instead of reusing an existing one.
+    #[arg(long)]
+    pub new_window: bool,
+    /// Emit machine-readable JSON output.
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(clap::Args, Debug)]
+pub struct SelectArgs {
+    /// Repository path to target (defaults to the active repository).
+    #[arg(long)]
+    pub repo: Option<PathBuf>,
+    /// Commit revision (SHA, tag, HEAD~N) to select.
+    #[arg(long)]
+    pub commit: Option<String>,
+    /// File path (relative to repo root) to show in the diff pane.
+    #[arg(long)]
+    pub file: Option<PathBuf>,
+    /// Branch name whose tip commit should be selected.
+    #[arg(long)]
+    pub branch: Option<String>,
+    /// Show the staged working-tree diff for `--file`.
+    #[arg(long, conflicts_with = "unstaged")]
+    pub staged: bool,
+    /// Show the unstaged working-tree diff for `--file`.
+    #[arg(long, conflicts_with = "staged")]
+    pub unstaged: bool,
+    /// Emit machine-readable JSON output.
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(clap::Args, Debug)]
+pub struct CloseArgs {
+    /// Path of the open repository tab to close.
+    pub path: PathBuf,
+    /// Emit machine-readable JSON output.
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OpenConfig {
+    pub path: PathBuf,
+    pub commit: Option<String>,
+    pub file: Option<PathBuf>,
+    pub branch: Option<String>,
+    pub new_window: bool,
+    pub json: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SelectConfig {
+    pub repo: Option<PathBuf>,
+    pub commit: Option<String>,
+    pub file: Option<PathBuf>,
+    pub branch: Option<String>,
+    pub staged: bool,
+    pub unstaged: bool,
+    pub json: bool,
 }
 
 #[derive(clap::Args, Debug)]
@@ -221,6 +327,18 @@ pub struct ExtractMergeFixturesConfig {
 pub enum AppMode {
     /// Full repository browser (default).
     Browser { path: Option<PathBuf> },
+    /// AX command: open or focus a repository in the running window (or launch it).
+    Open(OpenConfig),
+    /// AX command: query open tabs, active repo, branch, and selection.
+    Status { json: bool },
+    /// AX command: select a commit, branch, or file diff in the live UI.
+    Select(SelectConfig),
+    /// AX command: focus the live UI window or a specific repo tab.
+    Focus { repo: Option<PathBuf>, json: bool },
+    /// AX command: reload Git state in the live UI.
+    Refresh { repo: Option<PathBuf>, json: bool },
+    /// AX command: close an open repo tab.
+    Close { path: PathBuf, json: bool },
     /// Focused diff view.
     Difftool(DifftoolConfig),
     /// Focused merge view.
@@ -803,6 +921,47 @@ fn parse_launch_from_args_env_and_config(
     match parsed {
         Ok((cli, foreground, startup_socket)) => match cli.command {
             None => Ok(AppMode::Browser { path: cli.path }),
+            Some(Command::Open(args)) => Ok(AppMode::Open(OpenConfig {
+                path: require_non_empty_path(args.path, "repository")?,
+                commit: args.commit,
+                file: args.file,
+                branch: args.branch,
+                new_window: args.new_window,
+                json: args.json,
+            })),
+            Some(Command::Status(args)) => Ok(AppMode::Status { json: args.json }),
+            Some(Command::Select(args)) => {
+                if args.commit.is_none()
+                    && args.file.is_none()
+                    && args.branch.is_none()
+                {
+                    return Err(
+                        "select requires at least one of --commit, --branch, or --file"
+                            .to_string(),
+                    );
+                }
+                Ok(AppMode::Select(SelectConfig {
+                    repo: args.repo,
+                    commit: args.commit,
+                    file: args.file,
+                    branch: args.branch,
+                    staged: args.staged,
+                    unstaged: args.unstaged,
+                    json: args.json,
+                }))
+            }
+            Some(Command::Focus(args)) => Ok(AppMode::Focus {
+                repo: args.repo,
+                json: args.json,
+            }),
+            Some(Command::Refresh(args)) => Ok(AppMode::Refresh {
+                repo: args.repo,
+                json: args.json,
+            }),
+            Some(Command::Close(args)) => Ok(AppMode::Close {
+                path: require_non_empty_path(args.path, "repository")?,
+                json: args.json,
+            }),
             Some(Command::Difftool(args)) => {
                 resolve_difftool_with_env(args, env).map(AppMode::Difftool)
             }

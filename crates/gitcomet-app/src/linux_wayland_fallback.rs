@@ -185,9 +185,15 @@ fn app_mode_uses_gpui(mode: &AppMode) -> bool {
         AppMode::Browser { .. } => true,
         AppMode::Difftool(config) => config.gui,
         AppMode::Mergetool(config) => config.gui,
-        AppMode::Setup { .. } | AppMode::Uninstall { .. } | AppMode::ExtractMergeFixtures(_) => {
-            false
-        }
+        AppMode::Open(_)
+        | AppMode::Status { .. }
+        | AppMode::Select(_)
+        | AppMode::Focus { .. }
+        | AppMode::Refresh { .. }
+        | AppMode::Close { .. }
+        | AppMode::Setup { .. }
+        | AppMode::Uninstall { .. }
+        | AppMode::ExtractMergeFixtures(_) => false,
     }
 }
 

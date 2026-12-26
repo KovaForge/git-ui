@@ -12,6 +12,7 @@
 //! [`AppLaunch::run`] and [`AppLaunch::run_with_args`] are library entries
 //! that never detach.
 
+mod ax;
 #[cfg(feature = "ui-gpui-runtime")]
 mod browser_instance;
 pub mod cli;
@@ -93,6 +94,11 @@ impl AppLaunch {
             repository_options_customized: false,
             backend: None,
         }
+    }
+
+    /// Git UI's own launch.
+    pub fn git_ui() -> Self {
+        Self::new(ProductIdentity::git_ui())
     }
 
     /// GitComet's own launch.
@@ -329,7 +335,7 @@ impl Default for App {
 }
 impl App {
     pub fn new() -> Self {
-        Self(AppLaunch::gitcomet())
+        Self(AppLaunch::git_ui())
     }
     pub fn identity(self, identity: ProductIdentity) -> Self {
         Self(self.0.identity(identity))

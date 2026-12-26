@@ -442,6 +442,7 @@ mod worktree_checkouts;
 pub(crate) mod wslg;
 use gitcomet_ui_kit::zoom_wheel;
 pub(crate) use gitcomet_ui_kit::{file_icons, icons, tooltip, tooltip_host};
+mod ax;
 mod nav_timeline;
 mod nav_timeline_host;
 mod update_check;
@@ -627,11 +628,9 @@ pub(crate) fn website_url() -> Option<&'static str> {
         .as_deref()
 }
 
+#[cfg(test)]
 pub(crate) fn editions_url() -> Option<&'static str> {
-    gitcomet_core::identity::current()
-        .links()
-        .editions
-        .as_deref()
+    None
 }
 
 pub(crate) fn releases_url() -> Option<&'static str> {

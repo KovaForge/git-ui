@@ -4,7 +4,10 @@
 mod app;
 mod browser_requests;
 pub use browser_requests::{
-    BrowserRequestClosed, BrowserRequestReceiver, BrowserRequestSender, browser_request_channel,
+    BrowserCommand, BrowserControlReceiver, BrowserControlRequest, BrowserControlSender,
+    BrowserRequestClosed, BrowserRequestReceiver, BrowserRequestSender, CommandResponse,
+    InstanceStatus, RepoTabStatus, SelectionTarget, browser_control_channel,
+    browser_request_channel,
 };
 // Foundations live in the UI kit; these keep the host's `crate::` paths.
 pub(crate) use gitcomet_ui_kit as kit;

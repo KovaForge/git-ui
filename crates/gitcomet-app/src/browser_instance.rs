@@ -1,5 +1,8 @@
-use gitcomet_ui_gpui::{BrowserOpenRequest, BrowserOpenTarget};
-use gitcomet_ui_gpui::{BrowserRequestReceiver, BrowserRequestSender, browser_request_channel};
+use gitcomet_ui_gpui::{
+    BrowserCommand, BrowserControlReceiver, BrowserControlRequest, BrowserControlSender,
+    BrowserOpenRequest, BrowserOpenTarget, BrowserRequestReceiver, BrowserRequestSender,
+    CommandResponse, SelectionTarget, browser_control_channel, browser_request_channel,
+};
 use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
@@ -18,7 +21,7 @@ const PORT_BASE: u16 = 42_000;
 const PORT_SPAN: u16 = 20_000;
 const PORT_CANDIDATES: u16 = 16;
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(250);
-const IO_TIMEOUT: Duration = Duration::from_secs(1);
+const IO_TIMEOUT: Duration = Duration::from_secs(5);
 const CLAIM_WAIT_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_WIRE_BYTES: usize = 1024 * 1024;
 const INSTANCE_FILE_ENV: &str = "GITCOMET_BROWSER_INSTANCE_FILE";
@@ -130,6 +133,97 @@ impl WirePath {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+enum WireCommand {
+    Open {
+        path: Option<WirePath>,
+        target: WireTarget,
+        #[serde(default)]
+        selection: Option<SelectionTarget>,
+    },
+    Status,
+    Select {
+        repo: Option<WirePath>,
+        selection: SelectionTarget,
+    },
+    Focus {
+        repo: Option<WirePath>,
+    },
+    Refresh {
+        repo: Option<WirePath>,
+    },
+    Close {
+        path: WirePath,
+    },
+}
+
+impl WireCommand {
+    fn from_browser_command(command: &BrowserCommand) -> Self {
+        match command {
+            BrowserCommand::Open {
+                path,
+                target,
+                selection,
+            } => Self::Open {
+                path: path.as_deref().map(WirePath::from_path),
+                target: (*target).into(),
+                selection: selection.clone(),
+            },
+            BrowserCommand::Status => Self::Status,
+            BrowserCommand::Select { repo, selection } => Self::Select {
+                repo: repo.as_deref().map(WirePath::from_path),
+                selection: selection.clone(),
+            },
+            BrowserCommand::Focus { repo } => Self::Focus {
+                repo: repo.as_deref().map(WirePath::from_path),
+            },
+            BrowserCommand::Refresh { repo } => Self::Refresh {
+                repo: repo.as_deref().map(WirePath::from_path),
+            },
+            BrowserCommand::Close { path } => Self::Close {
+                path: WirePath::from_path(path),
+            },
+        }
+    }
+
+    fn into_browser_command(self) -> io::Result<BrowserCommand> {
+        let decode = |wp: WirePath| -> io::Result<PathBuf> {
+            wp.into_path().ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "repository path encoding does not match this platform",
+                )
+            })
+        };
+        Ok(match self {
+            Self::Open {
+                path,
+                target,
+                selection,
+            } => BrowserCommand::Open {
+                path: path.map(decode).transpose()?,
+                target: target.into(),
+                selection,
+            },
+            Self::Status => BrowserCommand::Status,
+            Self::Select { repo, selection } => BrowserCommand::Select {
+                repo: repo.map(decode).transpose()?,
+                selection,
+            },
+            Self::Focus { repo } => BrowserCommand::Focus {
+                repo: repo.map(decode).transpose()?,
+            },
+            Self::Refresh { repo } => BrowserCommand::Refresh {
+                repo: repo.map(decode).transpose()?,
+            },
+            Self::Close { path } => BrowserCommand::Close {
+                path: decode(path)?,
+            },
+        })
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
 struct WireRequest {
     version: u32,
     token: String,
@@ -137,6 +231,8 @@ struct WireRequest {
     product: String,
     path: Option<WirePath>,
     target: WireTarget,
+    #[serde(default)]
+    command: Option<WireCommand>,
 }
 
 pub(crate) enum StartResult {
@@ -158,12 +254,17 @@ impl From<io::Error> for StartError {
 
 pub(crate) struct PrimaryBrowserInstance {
     requests: Option<BrowserRequestReceiver>,
+    control_requests: Option<BrowserControlReceiver>,
     _server: BrowserInstanceServer,
 }
 
 impl PrimaryBrowserInstance {
     pub(crate) fn take_requests(&mut self) -> Option<BrowserRequestReceiver> {
         self.requests.take()
+    }
+
+    pub(crate) fn take_control_requests(&mut self) -> Option<BrowserControlReceiver> {
+        self.control_requests.take()
     }
 }
 
@@ -222,6 +323,70 @@ fn descriptor_path() -> io::Result<PathBuf> {
         .map(PathBuf::from)
         .or_else(gitcomet_state::session::browser_instance_file_path)
         .ok_or_else(|| io::Error::other("no per-user state directory is available"))
+}
+
+pub(crate) fn send_control_command(command: BrowserCommand) -> io::Result<Option<CommandResponse>> {
+    let Ok(path) = descriptor_path() else {
+        return Ok(None);
+    };
+    send_control_command_at(&path, command)
+}
+
+pub(crate) fn send_control_command_at(
+    descriptor_path: &Path,
+    command: BrowserCommand,
+) -> io::Result<Option<CommandResponse>> {
+    let Some(descriptor) = read_descriptor(descriptor_path) else {
+        return Ok(None);
+    };
+    let Ok(mut stream) = connect_to_descriptor(&descriptor) else {
+        return Ok(None);
+    };
+    let wire = WireRequest {
+        version: PROTOCOL_VERSION,
+        token: descriptor.token.clone(),
+        product: descriptor.product.clone(),
+        path: None,
+        target: WireTarget::ExistingWindow,
+        command: Some(WireCommand::from_browser_command(&command)),
+    };
+    let mut line = serde_json::to_vec(&wire)?;
+    line.push(b'\n');
+    if stream.write_all(&line).and_then(|()| stream.flush()).is_err() {
+        return Ok(None);
+    }
+    let mut reply_line = String::new();
+    let bytes = BufReader::new(stream)
+        .take((MAX_WIRE_BYTES + 1) as u64)
+        .read_line(&mut reply_line)?;
+    if bytes == 0 || bytes > MAX_WIRE_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "Git UI instance closed connection without replying",
+        ));
+    }
+    if reply_line.as_bytes() == REJECTED_REPLY {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "Git UI broker rejected the command",
+        ));
+    }
+    let response: CommandResponse = serde_json::from_str(&reply_line)
+        .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+    Ok(Some(response))
+}
+
+pub(crate) fn wait_for_running(timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        if let Ok(Some(resp)) = send_control_command(BrowserCommand::Status)
+            && resp.ok
+        {
+            return true;
+        }
+        thread::sleep(Duration::from_millis(80));
+    }
+    false
 }
 
 pub(crate) fn forward_if_running(request: impl FnOnce() -> BrowserOpenRequest) -> io::Result<bool> {
@@ -383,15 +548,25 @@ fn start_primary(
     write_descriptor(descriptor_path, &descriptor)?;
 
     let (requests_tx, requests_rx) = browser_request_channel();
+    let (control_tx, control_rx) = browser_control_channel();
     let stop = Arc::new(AtomicBool::new(false));
     let server_stop = Arc::clone(&stop);
     let server_descriptor = descriptor.clone();
     let server_thread = thread::Builder::new()
         .name("browser-instance-broker".to_string())
-        .spawn(move || server_loop(listener, server_descriptor, requests_tx, server_stop))?;
+        .spawn(move || {
+            server_loop(
+                listener,
+                server_descriptor,
+                requests_tx,
+                control_tx,
+                server_stop,
+            )
+        })?;
 
     Ok(StartResult::Primary(PrimaryBrowserInstance {
         requests: Some(requests_rx),
+        control_requests: Some(control_rx),
         _server: BrowserInstanceServer {
             descriptor_path: descriptor_path.to_path_buf(),
             descriptor,
@@ -406,6 +581,7 @@ fn server_loop(
     listener: TcpListener,
     descriptor: InstanceDescriptor,
     requests: BrowserRequestSender,
+    controls: BrowserControlSender,
     stop: Arc<AtomicBool>,
 ) {
     while !stop.load(Ordering::Acquire) {
@@ -417,7 +593,7 @@ fn server_loop(
                     let _ = stream.write_all(REJECTED_REPLY);
                     break;
                 }
-                let _ = handle_connection(stream, &descriptor, &requests);
+                let _ = handle_connection(stream, &descriptor, &requests, &controls);
             }
             Err(err) if accept_error_is_retryable(&err) => {
                 thread::sleep(Duration::from_millis(10));
@@ -439,18 +615,29 @@ fn handle_connection(
     mut stream: TcpStream,
     descriptor: &InstanceDescriptor,
     requests: &BrowserRequestSender,
+    controls: &BrowserControlSender,
 ) -> io::Result<()> {
     stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(IO_TIMEOUT))?;
     stream.set_write_timeout(Some(IO_TIMEOUT))?;
     identify_server(&mut stream, &descriptor.token)?;
-    if let Err(error) = enqueue_request(&mut stream, descriptor, requests) {
-        // Nothing was queued: say so, so the client may start a primary
-        // instead of guessing whether the request was delivered.
-        let _ = stream.write_all(REJECTED_REPLY);
-        return Err(error);
+    let reply = match enqueue_request(&mut stream, descriptor, requests, controls) {
+        Ok(reply) => reply,
+        Err(error) => {
+            // Nothing was queued: say so, so the client may start a primary
+            // instead of guessing whether the request was delivered.
+            let _ = stream.write_all(REJECTED_REPLY);
+            return Err(error);
+        }
+    };
+    match reply {
+        None => stream.write_all(OK_REPLY)?,
+        Some(response) => {
+            let mut line = serde_json::to_vec(&response)?;
+            line.push(b'\n');
+            stream.write_all(&line)?;
+        }
     }
-    stream.write_all(OK_REPLY)?;
     stream.flush()
 }
 
@@ -458,7 +645,8 @@ fn enqueue_request(
     stream: &mut TcpStream,
     descriptor: &InstanceDescriptor,
     requests: &BrowserRequestSender,
-) -> io::Result<()> {
+    controls: &BrowserControlSender,
+) -> io::Result<Option<CommandResponse>> {
     let mut line = String::new();
     {
         let mut reader = BufReader::new(&mut *stream).take((MAX_WIRE_BYTES + 1) as u64);
@@ -483,6 +671,26 @@ fn enqueue_request(
             "browser broker authentication failed",
         ));
     }
+    if let Some(wire_cmd) = request.command {
+        let command = wire_cmd.into_browser_command()?;
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        if controls
+            .try_send(BrowserControlRequest {
+                command,
+                reply: Some(tx),
+            })
+            .is_err()
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "browser control receiver is closed",
+            ));
+        }
+        let response = rx
+            .recv_timeout(IO_TIMEOUT)
+            .unwrap_or_else(|_| CommandResponse::err("timed out waiting for Git UI window"));
+        return Ok(Some(response));
+    }
     let path = match request.path {
         Some(path) => Some(path.into_path().ok_or_else(|| {
             io::Error::new(
@@ -504,7 +712,7 @@ fn enqueue_request(
             "browser request receiver is closed",
         ));
     }
-    Ok(())
+    Ok(None)
 }
 
 fn server_proof(token: &str, challenge: &[u8; 16]) -> Hmac<Sha256> {
@@ -580,6 +788,7 @@ fn send_request(
         product: descriptor.product.clone(),
         path: request.path.as_deref().map(WirePath::from_path),
         target: request.target.into(),
+        command: None,
     };
     let mut line = serde_json::to_vec(&wire)?;
     line.push(b'\n');
